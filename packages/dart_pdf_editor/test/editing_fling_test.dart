@@ -14,7 +14,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  Future<PdfEditingController> pumpViewer(WidgetTester tester) async {
+  Future<PdfEditingController> pumpViewer(WidgetTester tester,
+      {PdfViewerController? controller}) async {
     final editing = PdfEditingController(buildMultiPagePdf(4));
     addTearDown(editing.dispose);
     await tester.pumpWidget(MaterialApp(
@@ -25,6 +26,7 @@ void main() {
             initialFit: PdfViewerFit.width,
             document: editing.document,
             editing: editing,
+            controller: controller,
           ),
         ),
       ),
@@ -121,5 +123,35 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(scrollPosition(tester).pixels, atLift);
     await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('a fling pinned at the scroll end releases the render hold',
+      (tester) async {
+    // Every absorber is pinned here, so the fling stops on its first tick
+    // without completing. That stop fires no status, and the render hold
+    // used to stay on until the next gesture.
+    final controller = PdfViewerController();
+    addTearDown(controller.dispose);
+    await pumpViewer(tester, controller: controller);
+    scrollPosition(tester).jumpTo(scrollPosition(tester).maxScrollExtent);
+    // drain the scroll-settle timer the jump armed, so only the fling's own
+    // release can clear the hold below
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(controller.debugRenderHold, isFalse);
+
+    final (gesture, stamp) = await swipeUp(tester);
+    await gesture.up(timeStamp: stamp + const Duration(milliseconds: 16));
+    await tester.pump();
+    expect(controller.debugRenderHold, isTrue);
+
+    // frame by frame: the stop lands on an early frame and its release timer
+    // needs later frames to elapse
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(controller.debugRenderHold, isFalse,
+        reason: 'the stopped fling must run its end-of-fling path');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400)); // double-tap timer
   });
 }

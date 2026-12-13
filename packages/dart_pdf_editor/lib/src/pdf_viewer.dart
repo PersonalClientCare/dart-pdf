@@ -8406,6 +8406,10 @@ class _PdfViewerState extends State<PdfViewer>
           't=${t.toStringAsFixed(3)}s '
           'delta=${delta.dx.toStringAsFixed(2)},${delta.dy.toStringAsFixed(2)}');
       _touchFlinger.stop();
+      // stop() fires no status, so _onTouchFlingStatus never reaches its
+      // completion path; run the end-of-fling path here or the render hold
+      // stays on until the next gesture.
+      _springBackCross();
     }
   }
 
