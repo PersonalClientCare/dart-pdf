@@ -99,6 +99,15 @@ class PdfEmbeddedFont implements PdfTextFont {
   // /ToUnicode; then the /ToUnicode map (rune -> gid) decides instead.
   Map<int, int>? _runeToGid;
 
+  // Advance of a space the subset cannot draw (see [_isGapSpace]), in
+  // thousandths of an em.
+  int _spaceWidth = _fallbackSpaceWidth;
+
+  // A subset without a space glyph has no advance to read, so a space takes
+  // the descriptor's /MissingWidth when it has one, else 250/1000 em - a
+  // common Latin space width (Helvetica's is 278) that keeps words apart.
+  static const int _fallbackSpaceWidth = 250;
+
   /// Ascender height in thousandths of an em (where the first baseline
   /// sits below the top of a text box).
   @override
@@ -414,7 +423,42 @@ class PdfEmbeddedFont implements PdfTextFont {
       runeToGid.putIfAbsent(entry.value, () => entry.key);
     }
     font._runeToGid = runeToGid;
+    font._spaceWidth = _spaceWidthFor(cos, type0);
     return font;
+  }
+
+  /// The space advance from [type0]'s descendant /MissingWidth when positive,
+  /// else [_fallbackSpaceWidth].
+  static int _spaceWidthFor(CosDocument cos, CosDictionary type0) {
+    try {
+      final desc = cos.resolve(type0['DescendantFonts']);
+      final cid = desc is CosArray && desc.items.isNotEmpty
+          ? cos.resolve(desc.items.first)
+          : null;
+      final fd =
+          cid is CosDictionary ? cos.resolve(cid['FontDescriptor']) : null;
+      final missing =
+          fd is CosDictionary ? cos.resolve(fd['MissingWidth']) : null;
+      final value = switch (missing) {
+        CosInteger(:final value) => value.toDouble(),
+        CosReal(:final value) => value,
+        _ => 0.0,
+      };
+      if (value > 0) return value.round();
+    } catch (_) {
+      // fall through to the fallback width
+    }
+    return _fallbackSpaceWidth;
+  }
+
+  /// Whether [rune] is a space this subset cannot draw: with the /ToUnicode
+  /// override active, U+0020 or U+00A0 absent from its map. Such a space
+  /// draws nothing and advances by [_spaceWidth] (see [writeRun]).
+  bool _isGapSpace(int rune) {
+    final runeToGid = _runeToGid;
+    return runeToGid != null &&
+        (rune == 0x20 || rune == 0xA0) &&
+        !runeToGid.containsKey(rune);
   }
 
   /// code -> rune for the single-rune entries of [type0]'s /ToUnicode, in
@@ -524,7 +568,8 @@ class PdfEmbeddedFont implements PdfTextFont {
   double measure(String text, double fontSize) {
     var total = 0;
     for (final rune in text.runes) {
-      total += advanceForGlyph(glyphForRune(rune));
+      total +=
+          _isGapSpace(rune) ? _spaceWidth : advanceForGlyph(glyphForRune(rune));
     }
     return total * fontSize / 1000;
   }
@@ -540,11 +585,35 @@ class PdfEmbeddedFont implements PdfTextFont {
     final out = StringBuffer();
     for (final rune in text.runes) {
       final gid = glyphForRune(rune);
-      _gidToRune[gid] = rune;
+      if (!_isGapSpace(rune)) _gidToRune[gid] = rune;
       out.write((gid >> 8).toRadixString(16).padLeft(2, '0'));
       out.write((gid & 0xFF).toRadixString(16).padLeft(2, '0'));
     }
     return out.toString();
+  }
+
+  /// Writes [text] to [writer] as one show operator. A space this subset
+  /// cannot draw becomes a negative `TJ` gap of its advance instead of glyph 0,
+  /// so the run reads as `[<hex> -250 <hex>] TJ`; without such a space the
+  /// output is the same `Tj` as [encodeHex] with [ContentWriter.showGlyphHex].
+  void writeRun(ContentWriter writer, String text) {
+    if (!text.runes.any(_isGapSpace)) {
+      writer.showGlyphHex(encodeHex(text));
+      return;
+    }
+    final items = <Object>[];
+    var run = '';
+    for (final rune in text.runes) {
+      if (_isGapSpace(rune)) {
+        if (run.isNotEmpty) items.add(run);
+        run = '';
+        items.add(-_spaceWidth);
+      } else {
+        run += encodeHex(String.fromCharCodes([rune]));
+      }
+    }
+    if (run.isNotEmpty) items.add(run);
+    writer.showGlyphArray(items);
   }
 
   /// Builds the /Font resource dictionary `{ resourceName: <Type0 dict> }`,

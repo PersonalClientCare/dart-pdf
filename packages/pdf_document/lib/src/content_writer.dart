@@ -290,6 +290,12 @@ class ContentWriter {
   /// hex digits (e.g. `00480065` for two 2-byte glyph ids).
   void showGlyphHex(String hex) => _buffer.write('<$hex> Tj\n');
 
+  /// Shows a `TJ` array mixing hex glyph runs ([String]s) with numeric gaps
+  /// ([int]s, thousandths of text space; negative moves right).
+  void showGlyphArray(List<Object> items) => _buffer.write(
+      '[${items.map((item) => item is String ? '<$item>' : '$item').join(' ')}]'
+      ' TJ\n');
+
   void nextLine() => op('T*');
 
   /// References /[name] in the resources' /XObject dictionary.
