@@ -730,7 +730,7 @@ extension PdfFormFilling on PdfEditor {
           emitLine: (w, line) {
             final rendered = pdfVisualText(line, direction);
             if (embedded != null) {
-              w.showGlyphHex(embedded.encodeHex(rendered));
+              embedded.writeRun(w, rendered);
             } else {
               w.showText(rendered);
             }
@@ -975,7 +975,7 @@ extension PdfFormFilling on PdfEditor {
 
       void emitRun(ContentWriter w, String rendered) {
         if (embedded != null) {
-          w.showGlyphHex(embedded.encodeHex(rendered));
+          embedded.writeRun(w, rendered);
         } else {
           w.showText(rendered);
         }

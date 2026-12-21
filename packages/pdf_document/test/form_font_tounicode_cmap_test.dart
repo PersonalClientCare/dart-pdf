@@ -140,6 +140,65 @@ String _decodeCodes(PdfDocument doc, PdfFormField field, List<int> codes) {
   return [for (final code in codes) toUnicode[code] ?? '?'].join();
 }
 
+/// A /ToUnicode CMap pairing each rune of [runes] with its glyph in [good].
+Uint8List _toUnicodeFor(PdfEmbeddedFont good, String runes) {
+  String hex4(int v) => v.toRadixString(16).padLeft(4, '0');
+  final body = [
+    for (final rune in runes.runes.toSet())
+      '<${hex4(good.glyphForRune(rune))}> <${hex4(rune)}>',
+  ].join('\n');
+  return Uint8List.fromList(latin1.encode('beginbfchar\n$body\nendbfchar\n'));
+}
+
+/// The show operators of [field]'s appearance, one list per operator: hex
+/// glyph runs as [String]s and TJ numeric gaps as [int]s.
+List<List<Object>> _showOps(PdfDocument doc, PdfFormField field) {
+  final ap = doc.cos.resolve(field.widgets.single['AP']) as CosDictionary;
+  final stream = doc.cos.resolve(ap['N']) as CosStream;
+  final content = latin1.decode(doc.cos.decodeStreamData(stream));
+  return [
+    for (final match
+        in RegExp(r'\[([^\]]*)\] TJ|<([0-9A-Fa-f]*)> Tj').allMatches(content))
+      if (match.group(1) != null)
+        <Object>[
+          for (final token in RegExp(r'<([0-9A-Fa-f]*)>|(-?\d+)')
+              .allMatches(match.group(1)!))
+            token.group(1) ?? int.parse(token.group(2)!),
+        ]
+      else
+        <Object>[match.group(2)!],
+  ];
+}
+
+/// The text of show operators decoded through [toUnicode]; a negative gap is
+/// read as a space.
+String _textOf(List<List<Object>> ops, Map<int, String> toUnicode) {
+  final out = StringBuffer();
+  for (final op in ops) {
+    for (final item in op) {
+      if (item is int) {
+        if (item < 0) out.write(' ');
+        continue;
+      }
+      final hex = item as String;
+      for (var i = 0; i < hex.length; i += 4) {
+        out.write(
+            toUnicode[int.parse(hex.substring(i, i + 4), radix: 16)] ?? '?');
+      }
+    }
+  }
+  return out.toString();
+}
+
+/// Every glyph code drawn by [ops], in order.
+List<int> _codesOf(List<List<Object>> ops) => [
+      for (final op in ops)
+        for (final item in op)
+          if (item is String)
+            for (var i = 0; i < item.length; i += 4)
+              int.parse(item.substring(i, i + 4), radix: 16),
+    ];
+
 void main() {
   final dejavu = File('test/fonts/DejaVuSans.ttf').readAsBytesSync();
 
@@ -235,5 +294,90 @@ void main() {
     expect(font.glyphForRune(0x51), isNot(0));
     expect(font.glyphForRune(0x51), good.glyphForRune(0x51));
     expect(font.glyphForRune(0x4F), good.glyphForRune(0x4F));
+  });
+
+  test('typed spaces the subset lacks become negative TJ gaps', () {
+    final good = PdfEmbeddedFont.parse(dejavu);
+    final bad = _withProgram(
+        _goodPdf(dejavu, _text), _syntheticCmapProgram(dejavu),
+        toUnicode: _toUnicodeFor(good, _text.replaceAll(' ', '')));
+    final original = PdfDocument.open(bad);
+    final drMap = parseToUnicodeCmap(original.cos
+        .decodeStreamData(_toUnicodeOf(original, _drFont(original))));
+    final editor = PdfEditor(original);
+    editor.setTextValue(editor.acroForm!.fieldNamed('name')!, _text);
+    final doc = PdfDocument.open(editor.save());
+    final ops = _showOps(doc, PdfAcroForm.of(doc)!.fieldNamed('name')!);
+    expect(ops, hasLength(1));
+    final items = ops.single;
+    final gap = items.indexOf(-250);
+    expect(gap, greaterThan(0), reason: 'a gap between the comma and the 2');
+    expect(items[gap - 1],
+        endsWith(good.glyphForRune(0x2C).toRadixString(16).padLeft(4, '0')));
+    expect(items[gap + 1],
+        startsWith(good.glyphForRune(0x32).toRadixString(16).padLeft(4, '0')));
+    expect(_codesOf(ops), isNot(contains(0)));
+    expect(_textOf(ops, drMap), _text);
+  });
+
+  test('measure counts a space the subset lacks as a space advance', () {
+    final good = PdfEmbeddedFont.parse(dejavu);
+    final doc = PdfDocument.open(_withProgram(
+        _goodPdf(dejavu, _text), _syntheticCmapProgram(dejavu),
+        toUnicode: _toUnicodeFor(good, '${_text.replaceAll(' ', '')}ab')));
+    final font = PdfEmbeddedFont.fromFontDict(doc.cos, _drFont(doc), 'FF0')!;
+    final a = font.measure('a', 10);
+    final b = font.measure('b', 10);
+    expect(a, greaterThan(0));
+    expect(font.measure('a b', 10), closeTo(a + b + 250 * 10 / 1000, 1e-9));
+  });
+
+  test('a real space glyph keeps a plain Tj', () {
+    final good = PdfEmbeddedFont.parse(dejavu);
+    final expected = PdfEmbeddedFont.parse(dejavu).encodeHex('a b');
+    final writer = ContentWriter();
+    good.writeRun(writer, 'a b');
+    expect(latin1.decode(writer.takeBytes()), '<$expected> Tj\n');
+
+    // An override whose /ToUnicode maps U+0020 draws its space as a glyph.
+    final doc = PdfDocument.open(_withProgram(
+        _goodPdf(dejavu, _text), _syntheticCmapProgram(dejavu),
+        toUnicode: _toUnicodeFor(good, '${_text}ab')));
+    final font = PdfEmbeddedFont.fromFontDict(doc.cos, _drFont(doc), 'FF0')!;
+    final mapped = ContentWriter();
+    font.writeRun(mapped, 'a b');
+    final output = latin1.decode(mapped.takeBytes());
+    expect(output, isNot(contains('TJ')));
+    expect(output, endsWith(' Tj\n'));
+    expect(font.glyphForRune(0x20), good.glyphForRune(0x20));
+  });
+
+  test('multiline value wraps at spaces with no glyph 0 and no overflow', () {
+    const words = 'Weil er einfach 1 hammel ist sehr lang';
+    final good = PdfEmbeddedFont.parse(dejavu);
+    final bad = _withProgram(
+        _goodPdf(dejavu, _text), _syntheticCmapProgram(dejavu),
+        toUnicode: _toUnicodeFor(good, words.replaceAll(' ', '')));
+    final original = PdfDocument.open(bad);
+    final drMap = parseToUnicodeCmap(original.cos
+        .decodeStreamData(_toUnicodeOf(original, _drFont(original))));
+    final editor = PdfEditor(PdfDocument.open(bad));
+    editor.resizeFormWidget('name', 0, const PdfRect(20, 20, 120, 120));
+    editor.setTextValue(editor.acroForm!.fieldNamed('name')!, words,
+        multiline: true);
+    final doc = PdfDocument.open(editor.save());
+    final ops = _showOps(doc, PdfAcroForm.of(doc)!.fieldNamed('name')!);
+    expect(_codesOf(ops), isNot(contains(0)));
+    expect(ops.expand((op) => op).whereType<int>(), isNotEmpty);
+    expect(ops.expand((op) => op).whereType<int>().every((g) => g == -250),
+        isTrue);
+    expect(ops, hasLength(greaterThanOrEqualTo(2)), reason: 'wraps');
+    expect(ops.map((op) => _textOf([op], drMap).trim()).join(' '), words);
+    final measured =
+        PdfEmbeddedFont.fromFontDict(doc.cos, _drFont(doc), 'FF0')!;
+    for (final op in ops) {
+      expect(measured.measure(_textOf([op], drMap).trim(), 10),
+          lessThanOrEqualTo(120 - 20 - 4 + 0.01));
+    }
   });
 }
