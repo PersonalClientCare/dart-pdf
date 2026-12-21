@@ -7,6 +7,7 @@ import 'package:pdf_cos/pdf_cos.dart';
 import 'annotation.dart';
 import 'content_writer.dart';
 import 'document.dart';
+import 'type0_font.dart';
 
 /// A TrueType/OpenType font program, parsed and ready to embed in a PDF as
 /// a full-Unicode composite (Type0) font.
@@ -93,6 +94,10 @@ class PdfEmbeddedFont implements PdfTextFont {
 
   // Glyphs shown since the last [resetUsage] - drives /W and /ToUnicode.
   final Map<int, int> _gidToRune = {};
+
+  // Set when a reparsed Type0 font's embedded cmap contradicts its own
+  // /ToUnicode; then the /ToUnicode map (rune -> gid) decides instead.
+  Map<int, int>? _runeToGid;
 
   /// Ascender height in thousandths of an em (where the first baseline
   /// sits below the top of a text box).
@@ -279,8 +284,9 @@ class PdfEmbeddedFont implements PdfTextFont {
       if (file is! CosStream) file = cos.resolve(fd['FontFile3']);
       if (file is! CosStream) return null;
       final bytes = cos.decodeStreamData(file);
-      return PdfEmbeddedFont.parse(Uint8List.fromList(bytes),
+      final font = PdfEmbeddedFont.parse(Uint8List.fromList(bytes),
           resourceName: resourceName);
+      return _applyToUnicodeMapping(cos, type0, font);
     } catch (_) {
       return null;
     }
@@ -301,6 +307,7 @@ class PdfEmbeddedFont implements PdfTextFont {
       {String resourceName = 'F0'}) {
     try {
       var descriptorHost = fontDict;
+      CosDictionary? type0;
       final sub = cos.resolve(fontDict['Subtype']);
       if (sub is CosName && sub.value == 'Type0') {
         final desc = cos.resolve(fontDict['DescendantFonts']);
@@ -308,6 +315,7 @@ class PdfEmbeddedFont implements PdfTextFont {
         final cid = cos.resolve(desc.items.first);
         if (cid is! CosDictionary) return null;
         descriptorHost = cid;
+        type0 = fontDict;
       }
       final fd = cos.resolve(descriptorHost['FontDescriptor']);
       if (fd is! CosDictionary) return null;
@@ -315,8 +323,9 @@ class PdfEmbeddedFont implements PdfTextFont {
       if (file is! CosStream) file = cos.resolve(fd['FontFile3']);
       if (file is! CosStream) return null;
       final bytes = cos.decodeStreamData(file);
-      return PdfEmbeddedFont.parse(Uint8List.fromList(bytes),
+      final font = PdfEmbeddedFont.parse(Uint8List.fromList(bytes),
           resourceName: resourceName);
+      return type0 == null ? font : _applyToUnicodeMapping(cos, type0, font);
     } catch (_) {
       return null;
     }
@@ -378,14 +387,78 @@ class PdfEmbeddedFont implements PdfTextFont {
   }
 
   /// The glyph id for [rune], or 0 (.notdef) when the font lacks it.
-  int glyphForRune(int rune) => _cmap.gidFor(rune);
+  int glyphForRune(int rune) {
+    final runeToGid = _runeToGid;
+    if (runeToGid != null) return runeToGid[rune] ?? 0;
+    return _cmap.gidFor(rune);
+  }
+
+  /// Some producers (the Dart `pdf` package among them) subset a TrueType
+  /// program with a synthetic `cmap` that disagrees with the glyph ids the
+  /// content and /ToUnicode actually use. For an Identity-H Type0 [type0]
+  /// whose CID is its GID, the /ToUnicode maps each code to its glyph, so
+  /// when most of its single-rune entries contradict the program's cmap, the
+  /// /ToUnicode map takes over (runes it lacks map to .notdef). A minority
+  /// (a legitimate subset's alternate glyphs) must not flip a correct cmap.
+  /// Otherwise [font] keeps its own cmap.
+  static PdfEmbeddedFont _applyToUnicodeMapping(
+      CosDocument cos, CosDictionary type0, PdfEmbeddedFont font) {
+    final codeToRune = _identityToUnicodeCodeToRune(cos, type0);
+    if (codeToRune == null) return font;
+    final disagreeing = codeToRune.entries
+        .where((entry) => font._cmap.gidFor(entry.value) != entry.key)
+        .length;
+    if (disagreeing * 2 <= codeToRune.length) return font;
+    final runeToGid = <int, int>{};
+    for (final entry in codeToRune.entries) {
+      runeToGid.putIfAbsent(entry.value, () => entry.key);
+    }
+    font._runeToGid = runeToGid;
+    return font;
+  }
+
+  /// code -> rune for the single-rune entries of [type0]'s /ToUnicode, in
+  /// ascending code order, or null when [type0] isn't an Identity-H/V font
+  /// with identity CID-to-GID mapping, or has no usable /ToUnicode.
+  static Map<int, int>? _identityToUnicodeCodeToRune(
+      CosDocument cos, CosDictionary type0) {
+    try {
+      final encoding = cos.resolve(type0['Encoding']);
+      if (encoding is! CosName ||
+          (encoding.value != 'Identity-H' && encoding.value != 'Identity-V')) {
+        return null;
+      }
+      final desc = cos.resolve(type0['DescendantFonts']);
+      if (desc is! CosArray || desc.items.isEmpty) return null;
+      final cid = cos.resolve(desc.items.first);
+      if (cid is! CosDictionary) return null;
+      // An absent /CIDToGIDMap (CIDFontType2's default) is identity too.
+      final gidMap = cos.resolve(cid['CIDToGIDMap']);
+      final identityMap = gidMap is CosNull ||
+          (gidMap is CosName && gidMap.value == 'Identity');
+      if (!identityMap) return null;
+      final toUnicode = cos.resolve(type0['ToUnicode']);
+      if (toUnicode is! CosStream) return null;
+      final codes = parseToUnicodeCmap(cos.decodeStreamData(toUnicode));
+      final codeToRune = <int, int>{};
+      for (final code in codes.keys.toList()..sort()) {
+        if (code < 0 || code > 0xFFFF) continue;
+        final text = codes[code]!;
+        if (text.runes.length != 1) continue;
+        codeToRune[code] = text.runes.single;
+      }
+      return codeToRune.isEmpty ? null : codeToRune;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Whether [gid]'s TrueType outline actually has contours - i.e. its `glyf`
   /// entry is non-empty.
   ///
-  /// Subsetters keep a font's full `cmap` but empty the `glyf` of every glyph
-  /// the document never draws, so [glyphForRune] can map a character to a
-  /// glyph that renders blank. This distinguishes a real glyph from a
+  /// Subsetters often empty the `glyf` of every glyph the document never
+  /// draws, so [glyphForRune] can map a character to a glyph that renders
+  /// blank. This distinguishes a real glyph from a
   /// stripped one. Returns true for CFF/OpenType outlines (not checkable this
   /// cheaply) and whenever the tables can't be read, so callers only ever
   /// *suppress* a preview they can prove is blank, never a real one.
