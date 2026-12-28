@@ -1143,6 +1143,42 @@ void main() {
       expect(controller.selectedText, 'Page 1');
     });
 
+    testWidgets('Select all is ignored once the viewer is gone',
+        (tester) async {
+      final showViewer = ValueNotifier(true);
+      addTearDown(showViewer.dispose);
+      final controller = PdfViewerController();
+      addTearDown(controller.dispose);
+      final document = PdfDocument.open(buildMultiPagePdf(1));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: showViewer,
+            builder: (_, show, __) => show
+                ? PdfViewer(
+                    initialFit: PdfViewerFit.width,
+                    document: document,
+                    controller: controller,
+                  )
+                : const SizedBox(),
+          ),
+        ),
+      ));
+      await tester.pump();
+      await rightClick(tester, viewPoint(100, 720));
+      final selectAll = find.byKey(const ValueKey('pdf-text-menu-select-all'));
+      expect(selectAll, findsOneWidget);
+
+      // the menu is a route of its own, so it outlives the viewer under it
+      showViewer.value = false;
+      await tester.pump();
+      expect(find.byType(PdfViewer), findsNothing);
+      await tester.tap(selectAll);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a page with no text at all opens no menu', (tester) async {
       // an empty content stream: nothing to select and nothing to Select all,
       // so every stock entry would be dead and the menu stays shut

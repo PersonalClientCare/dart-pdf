@@ -510,7 +510,9 @@ class CosDocument {
   /// incremental-update semantics), recovers the trailer from `trailer`
   /// dictionaries and cross-reference stream dictionaries, indexes any
   /// object streams so compressed objects stay reachable, and - failing a
-  /// recovered /Root - locates the catalog by its /Type.
+  /// recovered /Root - locates the catalog by its /Type. A file with no
+  /// catalog at all (typically cut off before it) throws here, as the xref
+  /// path does, rather than at the first use of [catalog].
   static CosDocument _recover(Uint8List bytes, int shift, String password,
       List<int>? populated, CosDocument? keysFrom) {
     final t0 = PdfPerf.begin();
@@ -620,6 +622,9 @@ class CosDocument {
         } on Exception {
           continue;
         }
+      }
+      if (trailer['Root'] == null) {
+        throw CosParseException('document has no /Root catalog');
       }
     }
 

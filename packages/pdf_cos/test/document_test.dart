@@ -199,6 +199,28 @@ void main() {
       expect(doc.catalog.typeName, 'Catalog');
     });
 
+    test('a file cut off before its catalog throws on open', () {
+      final bytes = ascii('%PDF-1.4\n'
+          '1 0 obj\n<< /Type /Page /MediaBox [0 0 612 792] >>\nendobj\n'
+          '2 0 obj\n<< /Length 4 >>\nstream\nq Q');
+      expect(
+          () => CosDocument.open(bytes),
+          throwsA(isA<CosParseException>().having(
+              (e) => e.message, 'message', contains('no /Root catalog'))));
+    });
+
+    test('a /Root pointing nowhere throws when no catalog is found', () {
+      final bytes = ascii('%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n'
+          'trailer\n<< /Size 2 /Root 9 0 R >>\n');
+      expect(() => CosDocument.open(bytes), throwsA(isA<CosParseException>()));
+    });
+
+    test('a /Root without a /Type is accepted', () {
+      final bytes = ascii('%PDF-1.4\n1 0 obj\n<< /Lang (en) >>\nendobj\n'
+          'trailer\n<< /Size 2 /Root 1 0 R >>\n');
+      expect(CosDocument.open(bytes).catalog.entries, contains('Lang'));
+    });
+
     test('recovers compressed objects behind a broken xref stream', () {
       final doc = CosDocument.open(smash(buildXrefStreamPdf(), 'startxref'));
       // /Root comes from the xref stream's dictionary; the catalog lives
@@ -232,7 +254,8 @@ void main() {
       final body = StringBuffer('%PDF-1.5\n')
         ..write('1 0 obj\n<< /Type /ObjStm /N 2 /First $first '
             '/Length ${objStmData.length} >>\nstream\n$objStmData\n'
-            'endstream\nendobj\n');
+            'endstream\nendobj\n')
+        ..write('4 0 obj\n<< /Type /Catalog >>\nendobj\n');
       // No xref/startxref, so open() falls back to scan recovery.
       final doc = CosDocument.open(ascii(body.toString()));
       final salvaged = doc.getObject(2, 0) as CosDictionary;
@@ -359,14 +382,19 @@ void main() {
         for (var t = 0; t < length; t++) {
           text.write(token());
         }
+        // Opening needs a catalog; no token above can redefine this one, and
+        // the holes below spare it.
+        final tail = text.length;
+        text.write('\n50 0 obj\n<< /Type /Catalog >>\nendobj\n'
+            'trailer<</Root 50 0 R>>');
         final bytes = latin1.encode(text.toString());
         // Every other round is sparse: holes (zeros) the scan must skip.
         List<int>? populated;
         if (round.isOdd) {
           populated = [0, 30];
           var at = 30;
-          while (at < bytes.length) {
-            final end = math.min(bytes.length, at + 1 + random.nextInt(40));
+          while (at < tail) {
+            final end = math.min(tail, at + 1 + random.nextInt(40));
             if (random.nextBool() || end - at < 3) {
               if (populated.last == at) {
                 populated.last = end;
@@ -377,6 +405,11 @@ void main() {
               bytes.fillRange(at, end, 0);
             }
             at = end;
+          }
+          if (populated.last == tail) {
+            populated.last = bytes.length;
+          } else {
+            populated.addAll([tail, bytes.length]);
           }
         }
         final expected = _plainRecoveryScan(bytes, populated);
