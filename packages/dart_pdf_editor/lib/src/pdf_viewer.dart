@@ -2863,6 +2863,9 @@ class _PdfViewerState extends State<PdfViewer>
   }
 
   void _temporaryPanEnd(PointerEvent event) {
+    // The gate stays on the pointer's hit path, so the release still arrives
+    // here when the viewer was removed mid-pan.
+    if (!mounted) return;
     if (event.pointer != _temporaryPanPointer) return;
     setState(() => _temporaryPanPointer = null);
     _work.endMotionSoon();
@@ -7486,8 +7489,10 @@ class _PdfViewerState extends State<PdfViewer>
   }
 
   /// Selects the whole text of one page (⌘A and the touch chip's
-  /// Select All). False when the page has no text to select.
+  /// Select All). False when the page has no text to select, or when the
+  /// viewer went away while the menu that offered it was open.
   bool _selectAllTextOn(int page) {
+    if (!mounted) return false;
     final length = _pageText(page).text.length;
     if (length == 0) return false;
     _wordAnchor = null;
