@@ -70,6 +70,81 @@ void main() {
     }
   });
 
+  group('takes the key length from the right /Length', () {
+    for (final (name, bytes) in [
+      (
+        'R3, given in bytes',
+        buildEncryptedPdf(revision: 3, lengthEntry: '/Length 16')
+      ),
+      (
+        'R3, a short key',
+        buildEncryptedPdf(revision: 3, keyBytes: 7, lengthEntry: '/Length 56')
+      ),
+      (
+        'R3, absent (40 bits)',
+        buildEncryptedPdf(revision: 3, keyBytes: 5, lengthEntry: '')
+      ),
+      ('R4 AESV2, absent', buildEncryptedPdf(revision: 4, lengthEntry: '')),
+      (
+        'R4 AESV2, given in bytes',
+        buildEncryptedPdf(revision: 4, lengthEntry: '/Length 16')
+      ),
+      (
+        'R4 AESV2, 40 bits declared',
+        buildEncryptedPdf(revision: 4, lengthEntry: '/Length 40')
+      ),
+      (
+        'R4 AESV2, neither length declared',
+        buildEncryptedPdf(
+            revision: 4, lengthEntry: '', cryptFilterLengthEntry: '')
+      ),
+      (
+        'R4 V2, from the crypt filter in bytes',
+        buildEncryptedPdf(
+            revision: 4,
+            rc4CryptFilter: true,
+            keyBytes: 5,
+            lengthEntry: '',
+            cryptFilterLengthEntry: '/Length 5')
+      ),
+      (
+        'R4 V2, from the crypt filter in bits',
+        buildEncryptedPdf(
+            revision: 4,
+            rc4CryptFilter: true,
+            lengthEntry: '/Length 40',
+            cryptFilterLengthEntry: '/Length 128')
+      ),
+      (
+        'R4 V2, from the encryption dictionary',
+        buildEncryptedPdf(
+            revision: 4,
+            rc4CryptFilter: true,
+            keyBytes: 7,
+            lengthEntry: '/Length 56',
+            cryptFilterLengthEntry: '')
+      ),
+      (
+        'R4 V2, neither length declared',
+        buildEncryptedPdf(
+            revision: 4,
+            rc4CryptFilter: true,
+            lengthEntry: '',
+            cryptFilterLengthEntry: '')
+      ),
+    ]) {
+      test(name, () => expectDecrypted(CosDocument.open(bytes)));
+    }
+
+    test('a user password is still required', () {
+      final bytes = buildEncryptedPdf(
+          revision: 4, userPassword: 'hunter2', lengthEntry: '');
+      expect(
+          () => CosDocument.open(bytes), throwsA(isA<CosPasswordException>()));
+      expectDecrypted(CosDocument.open(bytes, password: 'hunter2'));
+    });
+  });
+
   group('encrypt-on-write', () {
     for (final revision in [2, 3, 4, 6]) {
       test('R$revision round-trips string and stream edits', () {

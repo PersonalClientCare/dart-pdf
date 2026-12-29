@@ -145,11 +145,21 @@ Uint8List _hash2B(List<int> password, List<int> salt, List<int> extra) {
 /// [encryptMetadata] false emits `/EncryptMetadata false` and folds the
 /// Algorithm 2 step (f) `0xFFFFFFFF` into the key; only honoured for
 /// revision 4 (the classic key derivation that considers the flag).
+///
+/// For revisions 3 and 4, [keyBytes] is the size of the key really used, and
+/// [lengthEntry] and [cryptFilterLengthEntry] replace the /Length entries of
+/// the encryption dictionary and its crypt filter (`''` omits one), which
+/// real files get wrong. [rc4CryptFilter] makes revision 4 use /V2 (RC4)
+/// instead of /AESV2.
 Uint8List buildEncryptedPdf({
   int revision = 3,
   String userPassword = '',
   String ownerPassword = 'owner',
   bool encryptMetadata = true,
+  int keyBytes = 16,
+  String lengthEntry = '/Length 128',
+  String cryptFilterLengthEntry = '/Length 16',
+  bool rc4CryptFilter = false,
 }) {
   const title = 'Secret Title';
   const content = 'BT /F1 24 Tf 72 720 Td (Hello, world!) Tj ET';
@@ -204,7 +214,7 @@ Uint8List buildEncryptedPdf({
         '/CF << /StdCF << /CFM /AESV3 /Length 32 >> >> '
         '/StmF /StdCF /StrF /StdCF >>';
   } else {
-    final n = revision == 2 ? 5 : 16;
+    final n = revision == 2 ? 5 : keyBytes;
     final o = _ownerEntry(ownerPassword, userPassword, revision, n);
     fileKey = _fileKey(userPassword, o, revision, n,
         encryptMetadata: encryptMetadata);
@@ -213,9 +223,10 @@ Uint8List buildEncryptedPdf({
     final metadataEntry = encryptMetadata ? '' : ' /EncryptMetadata false';
     encryptDict = switch (revision) {
       2 => '<< $common /V 1 /R 2 >>',
-      3 => '<< $common /V 2 /R 3 /Length 128 >>',
-      _ => '<< $common /V 4 /R 4 /Length 128$metadataEntry '
-          '/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> '
+      3 => '<< $common /V 2 /R 3 $lengthEntry >>',
+      _ => '<< $common /V 4 /R 4 $lengthEntry$metadataEntry '
+          '/CF << /StdCF << /CFM ${rc4CryptFilter ? '/V2' : '/AESV2'} '
+          '$cryptFilterLengthEntry >> >> '
           '/StmF /StdCF /StrF /StdCF >>',
     };
   }
@@ -224,7 +235,7 @@ Uint8List buildEncryptedPdf({
     if (revision == 6) {
       return _aesPayload(fileKey, iv, plain);
     }
-    if (revision == 4) {
+    if (revision == 4 && !rc4CryptFilter) {
       return _aesPayload(_objectKey(fileKey, number, 0, aes: true), iv, plain);
     }
     return rc4(

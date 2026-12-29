@@ -73,7 +73,15 @@ class StandardSecurityHandler {
     final o = bytesOf('O');
     final u = bytesOf('U');
     final p = intOf('P', -1);
-    final lengthBits = intOf('Length', 40);
+    // /Length is in bits here and in bytes in a standard crypt filter
+    // (Table 25), but writers mix the two up; no key is shorter than 40 bits.
+    int? keyBits(CosObject? length) {
+      final value = resolve(length);
+      if (value is! CosInteger || value.value <= 0) return null;
+      return value.value < 40 ? value.value * 8 : value.value;
+    }
+
+    var lengthBits = v == 1 ? 40 : keyBits(encrypt['Length']) ?? 40;
     final em = resolve(encrypt['EncryptMetadata']);
     final encryptMetadata = em is! CosBoolean || em.value;
 
@@ -81,6 +89,7 @@ class StandardSecurityHandler {
     var stringCipher = PdfCipher.rc4;
     var streamCipher = PdfCipher.rc4;
     if (v == 4 || v == 5) {
+      int? rc4FilterBits;
       PdfCipher cipherFor(String key) {
         final name = resolve(encrypt[key]);
         if (name is! CosName || name.value == 'Identity') {
@@ -89,6 +98,9 @@ class StandardSecurityHandler {
         final cf = resolve(encrypt['CF']);
         final filter = cf is CosDictionary ? resolve(cf[name.value]) : null;
         final method = filter is CosDictionary ? resolve(filter['CFM']) : null;
+        if (method is CosName && method.value == 'V2') {
+          rc4FilterBits ??= keyBits((filter as CosDictionary)['Length']);
+        }
         return switch (method is CosName ? method.value : '') {
           'V2' => PdfCipher.rc4,
           'AESV2' => PdfCipher.aes128,
@@ -100,6 +112,15 @@ class StandardSecurityHandler {
 
       stringCipher = cipherFor('StrF');
       streamCipher = cipherFor('StmF');
+
+      // The entry above only applies to V2/V3 (Table 20): under V4 the crypt
+      // filter sets the key size, which /AESV2 fixes at 128 bits.
+      if (v == 4) {
+        final aes = stringCipher == PdfCipher.aes128 ||
+            streamCipher == PdfCipher.aes128;
+        lengthBits =
+            aes ? 128 : rc4FilterBits ?? keyBits(encrypt['Length']) ?? 128;
+      }
     } else if (v != 1 && v != 2) {
       throw UnsupportedEncryptionException('/V $v');
     }
@@ -108,8 +129,8 @@ class StandardSecurityHandler {
     if (revision >= 5) {
       fileKey = _authenticateAes256(encrypt, password, o, u, revision, resolve);
     } else {
-      fileKey = _authenticateClassic(password, o, u, p, revision,
-          v == 1 ? 40 : lengthBits, firstId ?? Uint8List(0), encryptMetadata);
+      fileKey = _authenticateClassic(password, o, u, p, revision, lengthBits,
+          firstId ?? Uint8List(0), encryptMetadata);
     }
 
     return StandardSecurityHandler._(
