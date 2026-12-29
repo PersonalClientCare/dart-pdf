@@ -182,6 +182,30 @@ void main() {
     search.dispose();
     searchFocus.dispose();
   });
+  for (final cancel in [false, true]) {
+    testWidgets(
+        'a pan ${cancel ? "cancelled" : "released"} after the viewer is gone',
+        (tester) async {
+      final viewer = PdfViewerController();
+      await tester.pumpWidget(MaterialApp(
+          home: PdfViewer(
+              document: PdfDocument.open(buildMultiPagePdf(3)),
+              controller: viewer)));
+      await tester.pumpAndSettle();
+      final drag = await tester.startGesture(const Offset(400, 300),
+          kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox());
+      await drag.moveBy(const Offset(0, -40));
+      await (cancel ? drag.cancel() : drag.up());
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      viewer.dispose();
+    });
+  }
   for (final form in [false, true]) {
     testWidgets('Space belongs to the ${form ? "form" : "inline"} editor',
         (tester) async {
