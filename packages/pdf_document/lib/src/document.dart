@@ -23,16 +23,20 @@ class PdfDocument {
   /// Opens a document. For encrypted files [password] is tried first as
   /// the user and then as the owner password (the empty default is what
   /// most owner-locked business documents expect); a wrong password
-  /// throws [CosPasswordException].
+  /// throws [CosPasswordException]. A file that lost its catalog opens with
+  /// the pages that are left, and throws [CosParseException] when none are.
   ///
   /// [populatedRanges] carries a sparse buffer's populated `[start, end)` byte
   /// pairs when [bytes] has been copied (including across isolates). Omit it
   /// to inherit the map attached to this exact buffer, or treat an unmarked
   /// buffer as complete. See [CosDocument.populatedRanges].
   static PdfDocument open(Uint8List bytes,
-          {String password = '', List<int>? populatedRanges}) =>
-      PdfDocument._(CosDocument.open(bytes,
-          password: password, populatedRanges: populatedRanges));
+      {String password = '', List<int>? populatedRanges}) {
+    final cos = CosDocument.open(bytes,
+        password: password, populatedRanges: populatedRanges);
+    cos.catalog; // throws here rather than while a viewer is being built
+    return PdfDocument._(cos);
+  }
 
   /// Opens [bytes] - this document's bytes with incremental updates appended
   /// (e.g. a [PdfEditor] save over it), or the prefix an earlier revision

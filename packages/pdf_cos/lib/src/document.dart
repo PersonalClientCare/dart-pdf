@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'byte_source.dart';
@@ -510,7 +511,9 @@ class CosDocument {
   /// incremental-update semantics), recovers the trailer from `trailer`
   /// dictionaries and cross-reference stream dictionaries, indexes any
   /// object streams so compressed objects stay reachable, and - failing a
-  /// recovered /Root - locates the catalog by its /Type.
+  /// recovered /Root - locates the catalog by its /Type, or rebuilds one over
+  /// the surviving pages ([_rebuildCatalog]). A file without pages either
+  /// still opens for object access, but [catalog] throws.
   static CosDocument _recover(Uint8List bytes, int shift, String password,
       List<int>? populated, CosDocument? keysFrom) {
     final t0 = PdfPerf.begin();
@@ -627,8 +630,80 @@ class CosDocument {
     for (final number in entries.keys) {
       if (number > maxNumber) maxNumber = number;
     }
+    // In a sparse buffer the catalog may just not have been fetched.
+    if (trailer['Root'] == null && populated == null) {
+      document._rebuildCatalog(math.max(maxNumber + 1, document.declaredSize));
+    }
     trailer.entries.putIfAbsent('Size', () => CosInteger(maxNumber + 1));
     return document;
+  }
+
+  /// Stands in for a catalog the file lost (typically cut off before it): a
+  /// new catalog and page tree root over what is left of the old tree. Kids
+  /// are the page tree nodes and pages without a surviving parent, in file
+  /// order; a page whose parent survives is reached through it, so it keeps
+  /// its inherited attributes and a page removed from the tree stays removed.
+  /// Does nothing when no page is left.
+  void _rebuildCatalog(int firstFreeNumber) {
+    final kids = <CosReference>[];
+    var pageCount = 0;
+    for (final number in _xref.keys) {
+      try {
+        final generation = _xref[number]!.generation;
+        final node = getObject(number, generation);
+        if (node is! CosDictionary) continue;
+        final type = resolve(node['Type']);
+        if (type is! CosName) continue;
+        if (type.value != 'Page' && type.value != 'Pages') continue;
+        if (type.value == 'Page') pageCount++;
+        if (resolve(node['Parent']) is CosDictionary) continue;
+        kids.add(CosReference(number, generation));
+      } on Exception {
+        continue;
+      }
+    }
+    if (pageCount == 0 || kids.isEmpty) return;
+    _rebuilt = (catalog: firstFreeNumber, kids: kids, pageCount: pageCount);
+    trailer['Root'] = CosReference(firstFreeNumber, 0);
+    trailer['Size'] = CosInteger(firstFreeNumber + 2);
+  }
+
+  /// The catalog [_rebuildCatalog] made up; its page tree root has the next
+  /// object number. [_load] builds both on demand, so they come back when an
+  /// undone revision evicts them.
+  ({int catalog, List<CosReference> kids, int pageCount})? _rebuilt;
+
+  CosObject? _loadRebuilt(int objectNumber, int generation) {
+    final rebuilt = _rebuilt;
+    if (rebuilt == null || generation != 0) return null;
+    final CosDictionary object;
+    if (objectNumber == rebuilt.catalog) {
+      object = CosDictionary({
+        'Type': const CosName('Catalog'),
+        'Pages': CosReference(rebuilt.catalog + 1, 0),
+      });
+    } else if (objectNumber == rebuilt.catalog + 1) {
+      object = CosDictionary({
+        'Type': const CosName('Pages'),
+        'Kids': CosArray([...rebuilt.kids]),
+        'Count': CosInteger(rebuilt.pageCount),
+      });
+    } else {
+      return null;
+    }
+    _store(CosReference(objectNumber, 0), object);
+    return object;
+  }
+
+  /// Objects recovery made up that the file does not contain yet. An
+  /// incremental update has to write them, since its trailer refers to them.
+  Map<int, CosObject> get rebuiltObjects {
+    final rebuilt = _rebuilt;
+    if (rebuilt == null) return const {};
+    return {
+      for (final number in [rebuilt.catalog, rebuilt.catalog + 1])
+        if (!_xref.containsKey(number)) number: getObject(number, 0),
+    };
   }
 
   /// Scans the whole file for `N G obj` headers; the last definition of
@@ -987,7 +1062,9 @@ class CosDocument {
   /// missing or re-entrant, which answer null uncached).
   CosObject _load(int objectNumber, int generation) {
     final entry = _xref[objectNumber];
-    if (entry == null) return CosNull.instance;
+    if (entry == null) {
+      return _loadRebuilt(objectNumber, generation) ?? CosNull.instance;
+    }
 
     // A re-entrant request means the object's own definition references
     // itself (a stream whose /Length is `N 0 R` for object N). Answer

@@ -107,6 +107,9 @@ class CosIncrementalUpdater {
   }
 
   Uint8List _saveTailTimed() {
+    document.rebuiltObjects.forEach((number, object) {
+      _changed.putIfAbsent(number, () => object);
+    });
     // The tail is built on its own, so every offset written into it has to be
     // biased by the base file it will be appended to. `base` counts only the
     // bytes NOT in this builder - the separator below goes into `out`, so it

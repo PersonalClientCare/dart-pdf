@@ -45,6 +45,74 @@ void main() {
     });
   });
 
+  group('a file that lost its catalog', () {
+    String page(int number, {String parent = '', int width = 200}) =>
+        '$number 0 obj\n<< /Type /Page $parent '
+        '/MediaBox [0 0 $width 300] >>\nendobj\n';
+    Uint8List file(String body) =>
+        Uint8List.fromList('%PDF-1.4\n$body'.codeUnits);
+    List<double> widths(PdfDocument document) =>
+        [for (final page in document.pages) page.mediaBox.width];
+
+    test('opens with its pages in file order', () {
+      final document = PdfDocument.open(file('${page(7, width: 100)}'
+          '${page(3, parent: '/Parent 2 0 R')}'
+          '9 0 obj\n<< /Length 400 >>\nstream\nq Q'));
+      expect(widths(document), [100, 200]);
+      expect(document.page(1).mediaBox.width, 200);
+    });
+
+    test('keeps a surviving page tree and what it hands down', () {
+      final document = PdfDocument.open(
+          file('2 0 obj\n<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 '
+              '/MediaBox [0 0 100 300] >>\nendobj\n'
+              '3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n'
+              // removed from the tree, so not a page of the document any more
+              '${page(4, parent: '/Parent 2 0 R')}'
+              'trailer\n<< /Size 10 /Root 9 0 R >>\n'));
+      expect(widths(document), [100]);
+    });
+
+    test('an edit saves the rebuilt catalog, and later edits keep it', () {
+      final source = file(page(3) + page(5));
+      var bytes = source;
+      for (final degrees in [90, 180]) {
+        final document = PdfDocument.open(bytes);
+        final editor = PdfEditor(document)..rotatePage(0, degrees);
+        bytes = editor.save();
+      }
+      final saved = PdfDocument.open(bytes);
+      expect(saved.page(0).rotation, 270);
+      expect(widths(saved), [200, 200]);
+      final root = saved.cos.trailer['Root'] as CosReference;
+      expect(saved.cos.xrefEntry(root.objectNumber), isNotNull);
+      expect(saved.cos.rebuiltObjects, isEmpty);
+    });
+
+    test('following an edit in place and going back keeps the pages', () {
+      // startxref 0 is what lets a recovered document roll back at all
+      final source = file('${page(3)}${page(5)}startxref\n0\n%%EOF\n');
+      final editor = PdfEditor(PdfDocument.open(source))..removePage(0);
+      final live = PdfDocument.open(source);
+      live.applyIncrementalUpdate(editor.save());
+      expect(live.pageCount, 1);
+      expect(live.rollbackTo(source.length), isNotNull);
+      expect(live.pageCount, 2);
+    });
+
+    test('throws on open when no page is left', () {
+      expect(
+          () => PdfDocument.open(file('1 0 obj\n<< /Lang (en) >>\nendobj\n')),
+          throwsA(isA<CosParseException>()));
+    });
+
+    test('is not made up in a sparse buffer, where it may just be missing', () {
+      final bytes = file(page(3));
+      final cos = CosDocument.open(bytes, populatedRanges: [0, bytes.length]);
+      expect(cos.trailer['Root'], isNull);
+    });
+  });
+
   group('page lookup with intermediate /Count', () {
     /// Root /Pages with two kids: an inner /Pages node (two leaves, with
     /// [innerCount] declared and [innerKids] as its children) and one
